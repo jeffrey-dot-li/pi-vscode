@@ -4,6 +4,7 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { NEW_SESSION_TITLE } from "./session-store";
+import { captureWorktreeTree } from "./worktree-capture";
 
 export interface SessionUserMessage {
 	id: string;
@@ -179,7 +180,7 @@ export async function worktreeDiffersFromSnapshot(cwd: string, snapshot: string)
 	const root = await gitRoot(cwd);
 	await runGit(root, ["cat-file", "-e", `${snapshot}^{commit}`]);
 	const [currentTree, targetTree] = await Promise.all([
-		captureWorktreeTree(root),
+		captureWorktreeTree(root).then((capture) => capture.tree),
 		runGit(root, ["show", "-s", "--format=%T", snapshot]).then((value) => value.trim()),
 	]);
 	return currentTree !== targetTree;
@@ -190,7 +191,7 @@ export async function restoreWorktreeSnapshot(cwd: string, snapshot: string): Pr
 	assertSnapshotSha(snapshot);
 	const root = await gitRoot(cwd);
 	await runGit(root, ["cat-file", "-e", `${snapshot}^{commit}`]);
-	const currentTree = await captureWorktreeTree(root);
+	const currentTree = (await captureWorktreeTree(root)).tree;
 	const targetTree = (await runGit(root, ["show", "-s", "--format=%T", snapshot])).trim();
 	if (currentTree === targetTree) return false;
 
@@ -415,17 +416,6 @@ async function gitRoot(cwd: string): Promise<string> {
 	const root = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).trim();
 	if (!root) throw new Error("This workspace is not a Git repository.");
 	return root;
-}
-
-async function captureWorktreeTree(root: string): Promise<string> {
-	const directory = await fs.mkdtemp(join(tmpdir(), "pi-vscode-rewind-"));
-	try {
-		const env = { ...process.env, GIT_INDEX_FILE: join(directory, "index") };
-		await runGit(root, ["add", "-A"], env);
-		return (await runGit(root, ["write-tree"], env)).trim();
-	} finally {
-		await fs.rm(directory, { recursive: true, force: true }).catch(() => undefined);
-	}
 }
 
 function runGit(cwd: string, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<string> {
