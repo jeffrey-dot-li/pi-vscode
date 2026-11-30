@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, chmodSync, constants, existsSync, promises as fs, watch, type FSWatcher } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, promises as fs, statSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import * as pty from "node-pty";
@@ -42,6 +42,7 @@ import { httpUrl, resolveFileLink } from "./terminal-links";
 import { TerminalReplay } from "./terminal-replay";
 import { closeOpened, normalizeViewState, setArchived, setPinned, type PiViewState } from "./view-state";
 import { normalizePiTerminalCopy } from "./terminal-copy";
+import { noFolderRoot } from "./no-folder";
 
 interface RunningSession {
 	tabId: string;
@@ -86,11 +87,25 @@ interface WorkspaceRoot {
 	path: string;
 }
 
-/** Every folder of the (possibly multi-root) workspace, in workspace order. */
+/**
+ * Every folder of the (possibly multi-root) workspace, in workspace order. A window
+ * without a folder still gets one root (piAgent.noFolderCwd, else the home folder) so
+ * Pi works there too, with that folder's sessions in the list.
+ */
 function workspaceRoots(): WorkspaceRoot[] {
-	return (vscode.workspace.workspaceFolders ?? [])
+	const folders = (vscode.workspace.workspaceFolders ?? [])
 		.filter((folder) => folder.uri.scheme === "file" && Boolean(folder.uri.fsPath))
 		.map((folder) => ({ name: folder.name, path: folder.uri.fsPath }));
+	if (folders.length) return folders;
+	return [noFolderRoot(vscode.workspace.getConfiguration("piAgent").get<unknown>("noFolderCwd"), homedir(), isDirectory)];
+}
+
+function isDirectory(path: string): boolean {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return false;
+	}
 }
 
 interface PanelWaiter {

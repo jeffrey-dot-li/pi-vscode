@@ -57,7 +57,7 @@ Panels share the workspace filesystem, so agents exchange briefs and results thr
 ## Use
 
 1. Install and authenticate `pi` so `pi --version` works in VS Code's environment.
-2. Open a folder in VS Code.
+2. Open a folder in VS Code (optional: without one, Pi runs in `piAgent.noFolderCwd`, your home folder by default).
 3. Click the Pi terminal icon in the editor's top-right toolbar (next to Run), or run **Pi: Open** from the Command Palette.
 
 Pi opens its session list in the Secondary Side Bar with the sessions you had open (none are launched until you click one), and offers **New session** to start one.
@@ -71,6 +71,7 @@ Select terminal text and press **Ctrl+Shift+C** (Linux/Windows) or **Cmd+C** (ma
 | `piAgent.command` | `pi` | Executable name or absolute path used to start pi. Leave it as `pi` to auto-detect, including npm's `pi.cmd` shim on Windows; set an absolute path when detection cannot find it. It is an executable path, not a command line; put arguments in `piAgent.commandArgs`. |
 | `piAgent.commandArgs` | `[]` | Extra arguments passed to `piAgent.command`, before the ones the extension adds (`--session-id`, `--extension`, ...). Use it for pi flags, or to run pi through a wrapper such as a sandbox (see below). |
 | `piAgent.closeBehavior` | `detach` | Keep Pi running and reconstruct its terminal when reopened, or set `stop` to end Pi when its terminal closes. |
+| `piAgent.noFolderCwd` | home folder | Folder Pi runs in when the window has no workspace folder, so you can use Pi just to chat with an agent. The session list shows that folder's sessions. `~/...` and relative paths resolve against your home folder. |
 | `piAgent.tuiMode` | `regular` | Start Pi with `--tui-mode regular` so the terminal keeps its scrollback, wheel scrolling and native selection/copy. Set `inherit` to use Pi's own `tuiMode` setting instead (fullscreen by default since Pi 1.0, where Pi owns scrolling and selection). |
 
 If pi cannot be found (for example on Windows, where npm installs a `pi.cmd` shim that VS Code must launch through `cmd.exe`), the extension looks it up in `PATH` and in npm's global directory, then asks you to browse for or type the executable path. The choice is saved to `piAgent.command`.
