@@ -15,6 +15,7 @@ Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/item
 - **Click paths to open files.** ⌘-click (Ctrl on Windows/Linux) any path Pi prints and it opens in the editor at the right line and column. Paths like `src/file.ts:12:3` and paths wrapped across terminal rows work; keyboard-copying wrapped Pi output restores the original line.
 - **Session management.** Browse every session for the current workspace in the list, grouped by `Today` / `Yesterday` / `Last 7 Days` / `Last 30 Days` / `Older` / `Archive`. Resume, rename, archive, close, or delete sessions from the list. Right-click a session and pick **Rename** to change its name — the same name Pi's `/name` sets, so it also works while Pi is running. The opened list is remembered per workspace; sessions start when clicked.
 - **Fork and rewind sessions.** Right-click a session and pick **Fork** or **Rewind** to branch from, or go back to, any earlier user message. Fork opens the copy in a new tab; Rewind rewinds the session and restarts Pi with the message ready to re-send. Both are disabled while Pi is working. Rewind can also restore files to the state captured before the message — the checkpoint is a Git object in the transcript and never touches the real index; restoring files requires a Git repository. Untracked files that are not ignored are included up to 16 MB each and 256 MB in total; larger ones (datasets, build outputs) are left out, so a rewind neither restores nor deletes them, and Pi shows a one-time notice. Ignore such directories in `.gitignore` or `.git/info/exclude` to keep checkpoints fast.
+- **Chat view (opt-in).** Show a session as a chat instead of Pi's terminal UI: rendered Markdown with real headings and tables, syntax-highlighted code with copy buttons, collapsible tool calls with diffs, inline images (including local plots like `![loss](/tmp/loss.png)` and images tools return), and extension dialogs as inline cards. See [Chat view](#chat-view).
 - **Audio cue.** A short tone plays when a session goes from working to waiting — so you can start a task, switch away, and get told when it is done or needs input.
 - **Agent panels (opt-in).** With the companion Pi package installed, a Pi session can spawn sibling Pi sessions in background tabs and drive them — prompt, wait for completion, list — so one orchestrator can fan reviews out to parallel agents and run fix/verify loops. See [Agent panels](#agent-panels).
 
@@ -40,6 +41,15 @@ Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/item
 - Set `piAgent.closeBehavior` to `stop` if closing a native terminal should end Pi instead. **Stop Pi** in the session's context menu always ends it.
 - A terminal closes itself when its Pi process exits; a non-zero exit shows a warning notification.
 - Hold **⌘** (macOS) or **Ctrl** (Windows/Linux) and click a file path or HTTP(S) URL to open it. Source locations such as `src/file.ts:12:3` are honored.
+
+## Chat view
+
+Set `piAgent.sessionView` to `chat` to open new sessions in the chat view, run **Pi: New Chat Session**, or right-click any session and pick **Open in Chat** (**Open in Terminal** switches back). The choice is remembered per session.
+
+- The chat view runs the same session through `pi --mode rpc`, with the same status extension, so the session list, status glyphs, rename, fork, rewind, **Add Selection to Prompt** and agent panels work the same way. Sessions stay ordinary Pi transcripts, so you can resume them in the terminal view or `pi -r`.
+- Like the terminal, there is one stable chat editor in the dedicated group: picking another chat session rebinds it. Closing it follows `piAgent.closeBehavior`.
+- Hover a prompt for **⑂ Edit in new branch** (fork with the prompt ready to edit) or **↺ Rewind**; hover a reply for **⑂ Branch from here**. While Pi works, Enter queues a steering message and Esc stops it. Up/Down recall earlier prompts.
+- Pi's built-in TUI-only commands (`/settings`, `/tree`, ...) and extension UIs that draw their own terminal screens are not available in RPC mode; switch the session to the terminal for those.
 
 ## Companion Pi packages
 
@@ -71,6 +81,7 @@ Select terminal text and press **Ctrl+Shift+C** (Linux/Windows) or **Cmd+C** (ma
 | `piAgent.command` | `pi` | Executable name or absolute path used to start pi. Leave it as `pi` to auto-detect, including npm's `pi.cmd` shim on Windows; set an absolute path when detection cannot find it. It is an executable path, not a command line; put arguments in `piAgent.commandArgs`. |
 | `piAgent.commandArgs` | `[]` | Extra arguments passed to `piAgent.command`, before the ones the extension adds (`--session-id`, `--extension`, ...). Use it for pi flags, or to run pi through a wrapper such as a sandbox (see below). |
 | `piAgent.closeBehavior` | `detach` | Keep Pi running and reconstruct its terminal when reopened, or set `stop` to end Pi when its terminal closes. |
+| `piAgent.sessionView` | `terminal` | Show new sessions, and sessions resumed from disk, in Pi's terminal UI or in the [chat view](#chat-view). A session switched with **Open in Chat** / **Open in Terminal** keeps its choice. |
 | `piAgent.tuiMode` | `regular` | Start Pi with `--tui-mode regular` so the terminal keeps its scrollback, wheel scrolling and native selection/copy. Set `inherit` to use Pi's own `tuiMode` setting instead (fullscreen by default since Pi 1.0, where Pi owns scrolling and selection). |
 
 If pi cannot be found (for example on Windows, where npm installs a `pi.cmd` shim that VS Code must launch through `cmd.exe`), the extension looks it up in `PATH` and in npm's global directory, then asks you to browse for or type the executable path. The choice is saved to `piAgent.command`.

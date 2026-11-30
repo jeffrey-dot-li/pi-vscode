@@ -561,3 +561,15 @@ body.page-all #page-title {
 		animation: none;
 	}
 }
+
+.session-view-badge {
+	flex: none;
+	margin-left: 4px;
+	padding: 0 5px;
+	border-radius: 8px;
+	font-size: 0.78em;
+	line-height: 1.5;
+	color: var(--vscode-badge-foreground);
+	background: var(--vscode-badge-background);
+	opacity: 0.85;
+}

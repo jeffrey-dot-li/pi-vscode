@@ -16,6 +16,8 @@ export interface OpenSessionRecord {
 	cwd?: string;
 	/** Pinned sessions are listed first. */
 	pinned?: true;
+	/** Shown in the chat view instead of the terminal (absent = terminal). */
+	view?: "chat";
 }
 
 export interface PiViewState {
@@ -52,6 +54,7 @@ export function normalizeViewState(value: unknown): PiViewState {
 			...(path ? { path } : {}),
 			...(cwd ? { cwd } : {}),
 			...(open.pinned === true ? { pinned: true as const } : {}),
+			...(open.view === "chat" ? { view: "chat" as const } : {}),
 		});
 		if (openSessions.length >= MAX_RESTORED_SESSIONS) break;
 	}
