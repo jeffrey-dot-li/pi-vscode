@@ -93,3 +93,15 @@ test("pins, unpins and closes opened sessions by id", () => {
 	assert.deepEqual(state.openSessions, [{ id: "a", path: "/a.jsonl" }]);
 	assert.equal(state.focusedSessionId, undefined, "closing the focused session clears focus");
 });
+
+test("remembers which sessions use the chat view and drops anything else", () => {
+	const state = normalizeViewState({
+		openSessions: [
+			{ id: "a", view: "chat" },
+			{ id: "b", view: "terminal" },
+			{ id: "c", view: "nope" },
+		],
+	});
+	assert.deepEqual(state.openSessions, [{ id: "a", view: "chat" }, { id: "b" }, { id: "c" }]);
+	assert.deepEqual(setPinned(state, "a", true).openSessions[0], { id: "a", view: "chat", pinned: true });
+});

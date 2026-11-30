@@ -11,6 +11,7 @@ VS Code extension that manages [pi](https://pi.dev) sessions from a Secondary Si
 ```
 src/               # Extension host: sessions, native terminal bridge/replay, status bridge, view state
 media/             # Session-list webview scripts and styles — no terminal renderer, no build step
+  chat/            #   Chat view webview (plain JS, no build); vendor/ holds marked, DOMPurify, highlight.js
 resources/         # Pi extension auto-injected into every spawned session (status reporting)
 plugins/           # Companion pi packages, one directory per package
   fork/            #   pi-vscode-fork (published on npm): /fork-with-vscode command
@@ -25,6 +26,7 @@ src/test/          # node:test suites; each file must be listed in package.json 
   - fork: `PiForkRequest` in `src/status-bridge.ts` + `handleForkRequest` in `src/extension.ts` ↔ `plugins/fork/extensions/index.ts`
   - panels: `PiPanelRequest` in `src/status-bridge.ts` + `handlePanelRequest` in `src/extension.ts` ↔ `plugins/panels/extensions/index.ts`
 - **One stable terminal editor** — the locked editor group to the right owns one shared native Pi Terminal Editor. Switching sessions must rebind its `PiPseudoterminal` backend without disposing/recreating the terminal or group; agent-created background panels must not create a Terminal Editor. Closing the shared terminal must also remove its empty dedicated group.
+- **Chat sessions are RunningSessions too** — `kind: "chat"` sessions run `pi --mode rpc` through `ChatProcess` (`src/chat-process.ts`), which implements the same `SessionProcess` surface as the pty (bracketed paste + Enter submits), and load the same status extension, so status, rename, fork/rewind and panels go through the existing paths. `ChatPresentation` (`src/chat-panel.ts`) is the one stable chat editor in the dedicated group; presenting a chat session takes the terminal editor's place and vice versa.
 - **No focus steal** — agent-created/restored terminals must use the native terminal's preserve-focus path (see `noFocus` / `openPresentation` in `src/extension.ts`).
 - Tests: `npm test` runs `tsc` first; add new suites to the `test` script explicitly.
 

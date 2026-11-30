@@ -342,6 +342,13 @@
 		label.className = "session-label";
 		label.textContent = session.title;
 		open.append(status, label);
+		if (session.view === "chat") {
+			const badge = document.createElement("span");
+			badge.className = "session-view-badge";
+			badge.textContent = "chat";
+			badge.title = "Shown in the chat view";
+			open.append(badge);
+		}
 		if (session.folder) {
 			const folder = document.createElement("span");
 			folder.className = "session-folder";
@@ -429,6 +436,18 @@
 				label: "Rename",
 				hint: "Change the name shown in this list",
 				run: () => vscode.postMessage({ type: "rename", id: session.id }),
+			});
+			const chatView = session.view === "chat";
+			const switchDisabled = session.state === "working" || session.state === "starting";
+			items.push({
+				label: chatView ? "Open in Terminal" : "Open in Chat",
+				hint: switchDisabled
+					? "Available until session is done"
+					: chatView
+						? "Restart this session in Pi's terminal UI"
+						: "Restart this session in the chat view (rendered Markdown, images, tool cards)",
+				disabled: switchDisabled,
+				run: () => vscode.postMessage({ type: "switch-view", id: session.id, view: chatView ? "terminal" : "chat" }),
 			});
 			items.push(...sessionHistoryActionItems(session));
 			items.push({

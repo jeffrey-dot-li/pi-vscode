@@ -42,6 +42,11 @@ import { httpUrl, resolveFileLink } from "./terminal-links";
 import { TerminalReplay } from "./terminal-replay";
 import { closeOpened, normalizeViewState, setArchived, setPinned, type PiViewState } from "./view-state";
 import { normalizePiTerminalCopy } from "./terminal-copy";
+import { ChatProcess, type SessionProcess } from "./chat-process";
+import { ChatPresentation } from "./chat-panel";
+
+/** How a session is shown: Pi's TUI in the terminal editor, or the chat view (`pi --mode rpc`). */
+type SessionView = "terminal" | "chat";
 
 interface RunningSession {
 	tabId: string;
@@ -56,8 +61,13 @@ interface RunningSession {
 	attached: boolean;
 	/** Agent-created panels run without joining the opened list. */
 	unlisted?: boolean;
-	process: pty.IPty;
-	replay: TerminalReplay;
+	kind: SessionView;
+	/** The pty for terminal sessions; the RPC process (also in `chat`) for chat sessions. */
+	process: SessionProcess;
+	/** Terminal sessions only. */
+	replay?: TerminalReplay;
+	/** Chat sessions only. */
+	chat?: ChatProcess;
 	cols: number;
 	rows: number;
 }
@@ -72,6 +82,10 @@ interface StartSessionOptions {
 	noPresentation?: boolean;
 	/** Passed to `pi --model` for agent-created panels. */
 	model?: string;
+	/** Terminal or chat; defaults to the session's remembered view, else piAgent.sessionView. */
+	view?: SessionView;
+	/** Prompt text to put in the chat composer (fork/rewind drafts for chat sessions). */
+	chatDraft?: string;
 	/** Keep this session out of the opened list (agent-created panels). */
 	unlisted?: boolean;
 	/**
@@ -127,7 +141,8 @@ type ClientMessage =
 	| { type: "close"; id: string }
 	| { type: "rename"; id: string }
 	| { type: "load-user-messages"; action: SessionHistoryAction; id: string; requestId: string }
-	| { type: "session-history-action"; action: SessionHistoryAction; id: string; entryId?: string };
+	| { type: "session-history-action"; action: SessionHistoryAction; id: string; entryId?: string }
+	| { type: "switch-view"; id: string; view: SessionView };
 
 const PI_VIEW_ID = "piAgent.view";
 const PI_CONTAINER_COMMAND = "workbench.view.extension.piAgent";
@@ -158,6 +173,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		}),
 		vscode.commands.registerCommand("piAgent.open", () => provider.open()),
 		vscode.commands.registerCommand("piAgent.newSession", () => provider.newSession()),
+		vscode.commands.registerCommand("piAgent.newChatSession", () => provider.newSession("chat")),
 		vscode.commands.registerCommand("piAgent.toggleTerminal", () => provider.toggleTerminal()),
 		vscode.commands.registerCommand("piAgent.searchSessions", () => provider.searchSessions()),
 		vscode.commands.registerCommand("piAgent.addSelectionToPrompt", () => provider.addSelectionToPrompt()),
@@ -255,12 +271,12 @@ class PiViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
 		else await vscode.commands.executeCommand("workbench.action.terminal.copySelection");
 	}
 
-	async newSession(): Promise<void> {
+	async newSession(view?: SessionView): Promise<void> {
 		if (!this.manager) {
 			await this.open();
-			return;
+			if (!view) return;
 		}
-		void this.manager.startNewSession();
+		void this.manager?.startNewSession(view);
 	}
 
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
@@ -306,7 +322,8 @@ class PiSessionManager implements vscode.Disposable {
 	private readonly historyWatchers = new Map<string, FSWatcher>();
 	private readonly tabStates = new Map<string, { state: PiSessionState; changedAtMs: number }>();
 	private readonly panelWaiters = new Set<PanelWaiter>();
-	private readonly replacingProcesses = new Set<pty.IPty>();
+	private readonly replacingProcesses = new Set<SessionProcess>();
+	private readonly chat: ChatPresentation;
 	private readonly sessionActions = new Set<string>();
 	private readonly pendingStarts: Array<{ id: string; sessionPath?: string; options?: StartSessionOptions }> = [];
 	private readonly statusBridge: PiStatusBridge;
@@ -329,6 +346,15 @@ class PiSessionManager implements vscode.Disposable {
 		private readonly memento: vscode.Memento,
 	) {
 		this.viewState = normalizeViewState(this.memento.get(PI_VIEW_STATE_KEY));
+		this.chat = new ChatPresentation(this.extensionUri, {
+			closedByUser: (session) => this.handleChatClosed(session.tabId),
+			historyAction: (action, sessionId, entryId, options) =>
+				this.runSessionHistoryAction(action, sessionId, entryId, options),
+			rename: (sessionId) => this.renameSession(sessionId),
+			switchView: (sessionId, view) => this.switchSessionView(sessionId, view),
+			openLink: (kind, target, cwd) => this.openLink(kind, target, cwd),
+			log: () => undefined,
+		});
 		this.statusBridge = new PiStatusBridge(
 			(report) => this.handleStatusReport(report),
 			(request) => this.handleForkRequest(request),
@@ -363,7 +389,7 @@ class PiSessionManager implements vscode.Disposable {
 			vscode.window.registerTerminalLinkProvider({
 				provideTerminalLinks: (context) => {
 					const session = this.sessionForTerminal(context.terminal);
-					if (!session) return [];
+					if (!session?.replay) return [];
 					return session.replay.linksForLine(context.line).then((links) =>
 						links.map(
 							(link) => new PiTerminalLink(link.startIndex, link.length, link.kind, link.target, session.cwd),
@@ -427,9 +453,10 @@ class PiSessionManager implements vscode.Disposable {
 		this.historyWatchers.clear();
 		void this.statusBridge.dispose();
 		if (this.presentedSession) this.closePresentation(this.presentedSession);
+		this.chat.dispose();
 		for (const session of this.sessions.values()) {
 			session.process.kill();
-			session.replay.dispose();
+			session.replay?.dispose();
 		}
 		this.sessions.clear();
 		this.pendingStarts.length = 0;
@@ -482,6 +509,9 @@ class PiSessionManager implements vscode.Disposable {
 			case "session-history-action":
 				await this.runSessionHistoryAction(message.action, message.id, message.entryId);
 				break;
+			case "switch-view":
+				await this.switchSessionView(message.id, message.view);
+				break;
 			case "refresh":
 				await this.refreshHistory();
 				break;
@@ -518,10 +548,10 @@ class PiSessionManager implements vscode.Disposable {
 	}
 
 	/** A new session asks which workspace folder to run in when there is more than one. */
-	async startNewSession(): Promise<void> {
+	async startNewSession(view?: SessionView): Promise<void> {
 		const cwd = await this.pickFolder();
 		if (!cwd || this.disposed) return;
-		this.startSession(randomUUID(), undefined, { cwd });
+		this.startSession(randomUUID(), undefined, { cwd, ...(view ? { view } : {}) });
 	}
 
 	private async pickFolder(): Promise<string | undefined> {
@@ -616,7 +646,7 @@ class PiSessionManager implements vscode.Disposable {
 		this.noteTabState(tabId, "inactive");
 		this.closePresentation(session);
 		session.process.kill();
-		session.replay.dispose();
+		session.replay?.dispose();
 		this.persistViewState();
 		this.postHistory();
 	}
@@ -722,11 +752,12 @@ class PiSessionManager implements vscode.Disposable {
 		action: SessionHistoryAction,
 		sessionId: string,
 		entryId?: string,
+		options: { draft?: boolean } = {},
 	): Promise<void> {
 		if (this.sessionActions.has(sessionId)) return;
 		this.sessionActions.add(sessionId);
 		try {
-			if (action === "fork") await this.forkSession(sessionId, entryId);
+			if (action === "fork") await this.forkSession(sessionId, entryId, options.draft !== false);
 			else await this.rewindSessionToMessage(sessionId, entryId!);
 		} catch (error) {
 			void vscode.window.showErrorMessage(`Could not ${action} session: ${errorMessage(error)}`);
@@ -735,19 +766,24 @@ class PiSessionManager implements vscode.Disposable {
 		}
 	}
 
-	private async forkSession(sessionId: string, entryId?: string): Promise<void> {
+	private async forkSession(sessionId: string, entryId?: string, keepDraft = true): Promise<void> {
 		const source = this.sessionActionSource(sessionId);
 		this.assertSessionActionAvailable(source.open);
+		// A fork opens the way its source is shown.
+		const view = source.open?.kind ?? this.viewForSession(sessionId);
 		let forked: Awaited<ReturnType<typeof createForkedSession>> | undefined;
 		let draftFile: string | undefined;
 		try {
 			forked = await createForkedSession(source.path, entryId, source.title, source.open?.leafId);
-			if (forked.draft) draftFile = await createNativeDraftFile(forked.draft);
+			const draft = keepDraft ? forked.draft : undefined;
+			if (draft && view === "terminal") draftFile = await createNativeDraftFile(draft);
 			await this.refreshHistory();
 			const failure = this.startSession(forked.id, forked.path, {
 				nativeDraftFile: draftFile,
+				...(view === "chat" ? { chatDraft: draft } : {}),
 				reportError: false,
 				cwd: source.cwd,
+				view,
 			});
 			if (failure) throw new Error(failure);
 		} catch (error) {
@@ -784,7 +820,8 @@ class PiSessionManager implements vscode.Disposable {
 		this.assertSessionActionAvailable(source.open);
 		prepared = await prepareRewindSession(source.path, entryId, source.title, source.open?.leafId);
 		const originalContents = await fs.readFile(source.path, "utf8");
-		const draftFile = await createNativeDraftFile(prepared.draft);
+		const view = source.open?.kind ?? this.viewForSession(sessionId);
+		const draftFile = view === "terminal" ? await createNativeDraftFile(prepared.draft) : undefined;
 		const tabId = source.open?.tabId ?? sessionId;
 		let stopped = false;
 		let rewritten = false;
@@ -797,14 +834,19 @@ class PiSessionManager implements vscode.Disposable {
 			await rewriteSessionFile(source.path, prepared.contents);
 			rewritten = true;
 			await this.refreshHistory();
-			const failure = this.startSession(tabId, source.path, { nativeDraftFile: draftFile, reportError: false });
+			const failure = this.startSession(tabId, source.path, {
+				nativeDraftFile: draftFile,
+				...(view === "chat" ? { chatDraft: prepared.draft } : {}),
+				reportError: false,
+				view,
+			});
 			if (failure) throw new Error(failure);
 		} catch (error) {
-			await removeNativeDraftFile(draftFile).catch(() => undefined);
+			if (draftFile) await removeNativeDraftFile(draftFile).catch(() => undefined);
 			if (rewritten) await rewriteSessionFile(source.path, originalContents).catch(() => undefined);
 			const current = this.sessions.get(tabId);
 			if (stopped && (!current || current.process === source.open?.process)) {
-				this.startSession(tabId, source.path, { reportError: false });
+				this.startSession(tabId, source.path, { reportError: false, view });
 			} else if (!stopped && current?.process === source.open?.process) {
 				this.sessionStates.set(sessionId, "idle");
 				this.postHistory();
@@ -842,7 +884,7 @@ class PiSessionManager implements vscode.Disposable {
 		await new Promise<void>((resolvePromise, reject) => {
 			let settled = false;
 			let timer: NodeJS.Timeout | undefined;
-			let listener: pty.IDisposable | undefined;
+			let listener: { dispose(): void } | undefined;
 			const finish = (error?: Error) => {
 				if (settled) return;
 				settled = true;
@@ -861,7 +903,7 @@ class PiSessionManager implements vscode.Disposable {
 			}
 		});
 		this.closePresentation(session);
-		session.replay.dispose();
+		session.replay?.dispose();
 	}
 
 	private setFocusedSession(tabId: string): void {
@@ -881,11 +923,13 @@ class PiSessionManager implements vscode.Disposable {
 		for (const session of this.sessions.values()) {
 			if (session.unlisted) continue;
 			const previous = records.get(session.sessionId);
+			const { view: _previousView, ...rest } = previous ?? { id: session.sessionId };
 			records.set(session.sessionId, {
-				...previous,
+				...rest,
 				id: session.sessionId,
 				...(session.path ? { path: session.path } : {}),
 				cwd: session.cwd,
+				...(session.kind === "chat" ? { view: "chat" as const } : {}),
 			});
 		}
 		this.viewState = normalizeViewState({ ...this.viewState, openSessions: [...records.values()] });
@@ -1078,7 +1122,9 @@ class PiSessionManager implements vscode.Disposable {
 			return failure;
 		}
 		// Recovery retries reuse these options; pin the folder so a retry cannot drift.
-		options = { ...options, cwd };
+		const view = options.view ?? this.viewForSession(id);
+		options = { ...options, cwd, view };
+		if (view === "chat") return this.startChatSession(id, sessionPath, command, options as StartSessionOptions & { cwd: string });
 
 		let spawnedProcess: pty.IPty | undefined;
 		let replay: TerminalReplay | undefined;
@@ -1128,6 +1174,7 @@ class PiSessionManager implements vscode.Disposable {
 				path: sessionPath,
 				attached: options.noPresentation !== true,
 				...(options.unlisted ? { unlisted: true } : {}),
+				kind: "terminal",
 				process: child,
 				replay,
 				cols,
@@ -1163,11 +1210,161 @@ class PiSessionManager implements vscode.Disposable {
 		}
 	}
 
+	/**
+	 * Chat sessions run `pi --mode rpc` with the same status extension and environment as
+	 * terminal sessions, so state, session switches, rename and fork/rewind keep working
+	 * through the status bridge; the chat view renders the RPC event stream.
+	 */
+	private startChatSession(
+		id: string,
+		sessionPath: string | undefined,
+		command: string,
+		options: StartSessionOptions & { cwd: string },
+	): string | undefined {
+		const tabId = id;
+		let chat: ChatProcess | undefined;
+		try {
+			const args = piCommandArgs(vscode.workspace.getConfiguration("piAgent").get<unknown>("commandArgs"));
+			args.push("--mode", "rpc");
+			args.push(...(sessionPath ? ["--session", sessionPath] : ["--session-id", id]));
+			if (options.model) args.push("--model", options.model);
+			if (this.statusBridge.isListening) args.push("--extension", piStatusExtensionPath(this.extensionUri));
+			const file = effectivePiCommand(command);
+			const spawn = process.platform === "win32" ? win32Spawn(file, args) : { file, args };
+			chat = new ChatProcess({
+				file: spawn.file,
+				args: spawn.args,
+				cwd: options.cwd,
+				env: { ...process.env, ...terminalEnvironment(), ...this.statusBridge.environmentFor(tabId) },
+			});
+			if (options.chatDraft) chat.pendingDraft = options.chatDraft;
+			const session: RunningSession = {
+				tabId,
+				sessionId: id,
+				cwd: options.cwd,
+				startedAtMs: Date.now(),
+				title: this.titleForSession(id),
+				path: sessionPath,
+				attached: options.noPresentation !== true,
+				...(options.unlisted ? { unlisted: true } : {}),
+				kind: "chat",
+				process: chat,
+				chat,
+				cols: 80,
+				rows: 24,
+			};
+			const child = chat;
+			child.onExit(({ exitCode }) => this.handleExit(tabId, child, exitCode));
+			child.start();
+			this.sessions.set(tabId, session);
+			this.statusSequences.delete(tabId);
+			this.sessionStates.set(id, "starting");
+			this.noteTabState(tabId, "starting");
+			if (options.noPresentation !== true) this.openPresentation(session, options.noFocus === true);
+			this.persistViewState();
+			this.postHistory();
+			this.refreshSoon();
+			return undefined;
+		} catch (error) {
+			this.sessions.delete(id);
+			this.sessionStates.delete(id);
+			chat?.kill();
+			const failure = `Could not start pi: ${errorMessage(error)}`;
+			if (options.reportError !== false) void this.recoverStart(id, sessionPath, options, failure);
+			return failure;
+		}
+	}
+
+	/** Remembered view for a session (opened-list record), else the running one, else the setting. */
+	private viewForSession(sessionId: string): SessionView {
+		const record = this.viewState.openSessions.find((entry) => entry.id === sessionId);
+		if (record?.view === "chat") return "chat";
+		const running = this.openSessionFor(sessionId);
+		if (running) return running.kind;
+		if (record) return "terminal";
+		return vscode.workspace.getConfiguration("piAgent").get<string>("sessionView", "terminal") === "chat" ? "chat" : "terminal";
+	}
+
+	/** Restart a session in the other view. Pi has to be idle, like fork and rewind. */
+	private async switchSessionView(sessionId: string, view: SessionView): Promise<void> {
+		const open = this.openSessionFor(sessionId);
+		const record = this.viewState.openSessions.find((entry) => entry.id === sessionId);
+		const setRecordView = () => {
+			const { view: _old, ...rest } = record ?? { id: sessionId };
+			const next = { ...rest, ...(view === "chat" ? { view: "chat" as const } : {}) };
+			this.viewState = {
+				...this.viewState,
+				openSessions: record
+					? this.viewState.openSessions.map((entry) => (entry.id === sessionId ? next : entry))
+					: [...this.viewState.openSessions, next],
+			};
+		};
+		if (open?.kind === view) {
+			this.openPresentation(open, false);
+			return;
+		}
+		try {
+			this.assertSessionActionAvailable(open);
+			const path = this.history.get(sessionId)?.path ?? open?.path;
+			if (!path && !open) throw new Error("Session not found.");
+			setRecordView();
+			if (open) {
+				if (!open.path) throw new Error("Send a message before switching views.");
+				await this.stopSessionForReplacement(open);
+				this.sessions.delete(open.tabId);
+				const failure = this.startSession(open.tabId, open.path, { reportError: false, view, cwd: open.cwd });
+				if (failure) throw new Error(failure);
+			} else {
+				const failure = this.startSession(sessionId, path, { reportError: false, view });
+				if (failure) throw new Error(failure);
+			}
+		} catch (error) {
+			void vscode.window.showErrorMessage(`Could not open the session in ${view}: ${errorMessage(error)}`);
+		} finally {
+			this.persistViewState();
+			this.postHistory();
+		}
+	}
+
+	/** The user closed the chat editor: same rules as closing the terminal editor. */
+	private handleChatClosed(tabId: string): void {
+		const session = this.sessions.get(tabId);
+		if (!session || this.presentedSession !== session) return;
+		this.presentedSession = undefined;
+		session.attached = false;
+		if (this.disposed || this.replacingProcesses.has(session.process)) return;
+		const stop = vscode.workspace.getConfiguration("piAgent").get<string>("closeBehavior", "detach") === "stop";
+		if (stop) this.shutdownSession(session.tabId);
+		else {
+			this.persistViewState();
+			this.postHistory();
+			this.postActiveSession(this.activeSession()?.tabId);
+		}
+	}
+
 	private openPresentation(session: RunningSession, preserveFocus: boolean): void {
 		if (this.disposed || this.sessions.get(session.tabId) !== session) return;
 		if (this.presentedSession && this.presentedSession !== session) this.presentedSession.attached = false;
+		const previous = this.presentedSession;
+
+		if (session.kind === "chat") {
+			// Take the terminal editor's place in the dedicated group, then drop the terminal.
+			const column =
+				this.terminalEditorViewColumn ?? this.chat.viewColumn ?? this.reusableEmptyEditorGroup() ?? vscode.ViewColumn.Beside;
+			this.presentedSession = session;
+			session.attached = true;
+			this.chat.show(session, column, preserveFocus);
+			if (previous && previous !== session && previous.kind === "terminal") this.closeTerminalPresentation(previous);
+			if (!preserveFocus) this.setFocusedSession(session.tabId);
+			this.persistViewState();
+			this.postHistory();
+			return;
+		}
+
 		this.presentedSession = session;
 		session.attached = true;
+		const chatColumn = this.chat.visible ? this.chat.viewColumn : undefined;
+		if (chatColumn !== undefined && this.terminalEditorViewColumn === undefined) this.terminalEditorViewColumn = chatColumn;
 
 		let terminal = this.terminal;
 		let pseudoterminal = this.pseudoterminal;
@@ -1178,7 +1375,7 @@ class PiSessionManager implements vscode.Disposable {
 			const viewColumn =
 				this.terminalEditorViewColumn ?? this.reusableEmptyEditorGroup() ?? vscode.ViewColumn.Beside;
 			pseudoterminal = new PiPseudoterminal({
-				replay: () => session.replay.snapshot(),
+				replay: () => session.replay!.snapshot(),
 				input: (data) => {
 					if (this.presentedSession === session && data.length <= 1024 * 1024) session.process.write(data);
 				},
@@ -1200,6 +1397,8 @@ class PiSessionManager implements vscode.Disposable {
 			this.rememberTerminalEditorGroup(terminal, true, existingGroups, viewColumn);
 		}
 		terminal.show(preserveFocus);
+		// The chat editor gave up its place in the group to the terminal.
+		if (chatColumn !== undefined) this.chat.close();
 		if (!preserveFocus) {
 			this.setFocusedSession(session.tabId);
 		}
@@ -1220,7 +1419,7 @@ class PiSessionManager implements vscode.Disposable {
 
 	private terminalBackend(session: RunningSession, pseudoterminal: PiPseudoterminal) {
 		return {
-			replay: () => session.replay.snapshot(),
+			replay: () => session.replay!.snapshot(),
 			input: (data: string) => {
 				if (this.presentedSession === session && data.length <= 1024 * 1024) session.process.write(data);
 			},
@@ -1287,6 +1486,16 @@ class PiSessionManager implements vscode.Disposable {
 
 	private closePresentation(session: RunningSession, exitCode?: number): void {
 		if (this.presentedSession !== session) return;
+		if (session.kind === "chat") {
+			this.presentedSession = undefined;
+			this.chat.close(session);
+			return;
+		}
+		this.closeTerminalPresentation(session, exitCode);
+	}
+
+	private closeTerminalPresentation(session: RunningSession, exitCode?: number): void {
+		if (this.presentedSession !== session) return;
 		const terminal = this.terminal;
 		const pseudoterminal = this.pseudoterminal;
 		this.presentedSession = undefined;
@@ -1320,7 +1529,7 @@ class PiSessionManager implements vscode.Disposable {
 	}
 
 	private resizeSession(session: RunningSession, cols: number, rows: number): void {
-		if (this.sessions.get(session.tabId) !== session) return;
+		if (this.sessions.get(session.tabId) !== session || !session.replay) return;
 		const nextCols = clamp(Math.round(cols), 2, 1000);
 		const nextRows = clamp(Math.round(rows), 1, 500);
 		if (session.cols === nextCols && session.rows === nextRows) return;
@@ -1420,7 +1629,7 @@ class PiSessionManager implements vscode.Disposable {
 		if (retry) void vscode.window.showErrorMessage(retry);
 	}
 
-	private handleExit(tabId: string, process: pty.IPty, exitCode: number): void {
+	private handleExit(tabId: string, process: SessionProcess, exitCode: number): void {
 		if (this.replacingProcesses.has(process)) return;
 		const session = this.sessions.get(tabId);
 		if (this.disposed || session?.process !== process) return;
@@ -1430,7 +1639,7 @@ class PiSessionManager implements vscode.Disposable {
 		this.noteTabState(tabId, "inactive");
 		session.attached = false;
 		this.closePresentation(session, exitCode);
-		session.replay.dispose();
+		session.replay?.dispose();
 		this.persistViewState();
 		this.postHistory();
 		if (exitCode !== 0) void vscode.window.showWarningMessage(`Pi exited with code ${exitCode}.`);
@@ -1462,7 +1671,13 @@ class PiSessionManager implements vscode.Disposable {
 				this.viewState = {
 					...this.viewState,
 					openSessions: this.viewState.openSessions.map((record) =>
-						record.id === previousId ? { id: report.sessionId, ...(record.pinned ? { pinned: true as const } : {}) } : record,
+						record.id === previousId
+							? {
+									id: report.sessionId,
+									...(record.pinned ? { pinned: true as const } : {}),
+									...(record.view ? { view: record.view } : {}),
+								}
+							: record,
 					),
 				};
 			}
@@ -1499,11 +1714,13 @@ class PiSessionManager implements vscode.Disposable {
 	private setSessionTitle(session: RunningSession, title: string): void {
 		if (session.title === title) return;
 		session.title = title;
-		if (this.presentedSession === session) this.pseudoterminal?.rename(title);
+		this.postSessionMeta(session);
 	}
 
 	private postSessionMeta(session: RunningSession): void {
-		if (this.presentedSession === session) this.pseudoterminal?.rename(session.title);
+		if (this.presentedSession !== session) return;
+		if (session.kind === "chat") this.chat.rename(session);
+		else this.pseudoterminal?.rename(session.title);
 	}
 
 	private async syncHistoryWatchers(): Promise<void> {
@@ -1560,6 +1777,7 @@ class PiSessionManager implements vscode.Disposable {
 				tabId: openSession?.tabId,
 				attached: openSession?.attached === true,
 				state: this.sessionStates.get(id) ?? (openSession ? "starting" : "inactive"),
+				view: openSession?.kind ?? (openedRecords.get(id)?.view === "chat" ? "chat" : "terminal"),
 			};
 		});
 		for (const session of this.sessions.values()) {
@@ -1575,6 +1793,7 @@ class PiSessionManager implements vscode.Disposable {
 				tabId: session.tabId,
 				attached: session.attached,
 				state: this.sessionStates.get(session.sessionId) ?? "starting",
+				view: session.kind,
 			});
 		}
 		sessions.sort(
@@ -1668,7 +1887,7 @@ class PiSessionManager implements vscode.Disposable {
 	 */
 	async toggleTerminal(): Promise<void> {
 		const shown = this.presentedSession;
-		if (shown && this.terminal) {
+		if (shown && (this.terminal || (shown.kind === "chat" && this.chat.visible))) {
 			this.closePresentation(shown);
 			this.postHistory();
 			this.postActiveSession(undefined);
@@ -1877,6 +2096,9 @@ function isClientMessage(value: unknown): value is ClientMessage {
 		);
 	}
 	if (message.type === "rename") return nonEmptyBoundedString(message.id, 512);
+	if (message.type === "switch-view") {
+		return nonEmptyBoundedString(message.id, 512) && (message.view === "chat" || message.view === "terminal");
+	}
 	if (message.type === "detach" || message.type === "shutdown" || message.type === "delete") {
 		return typeof message.id === "string";
 	}
