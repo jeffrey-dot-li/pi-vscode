@@ -47,6 +47,7 @@ Two optional pi packages extend what Pi sessions can do inside this extension. E
 
 - **[`pi-vscode-fork`](plugins/fork/)** — `pi install npm:pi-vscode-fork`. Adds the `/fork-with-vscode` command: fork the conversation from any earlier user message into a new session tab.
 - **[`pi-vscode-panels`](plugins/panels/)** — `pi install npm:pi-vscode-panels`, or `pi install ./plugins/panels` from a repo checkout. Adds panel orchestration tools (below) and the `pi-panels` skill.
+- **[`pi-vscode-background-task`](plugins/background-task/)** — `pi install ./plugins/background-task`. [pi-background-task](https://github.com/ZKiteLM/pi-background-task) (tmux-backed `task_start` / `task_logs` / `task_wait` …) with fixes for crashes that killed long-running Pi sessions. Unlike the two above it works in any Pi session.
 
 ### Agent panels
 

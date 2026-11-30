@@ -15,6 +15,7 @@ resources/         # Pi extension auto-injected into every spawned session (stat
 plugins/           # Companion pi packages, one directory per package
   fork/            #   pi-vscode-fork (published on npm): /fork-with-vscode command
   panels/          #   pi-vscode-panels: panel orchestration tools + pi-panels skill
+  background-task/ #   pi-background-task (ZKiteLM, MIT) with crash fixes; not env-gated
 src/test/          # node:test suites; each file must be listed in package.json "test"
 ```
 

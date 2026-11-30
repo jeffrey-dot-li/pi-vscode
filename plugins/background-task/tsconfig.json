@@ -1,0 +1,26 @@
+{
+	"compilerOptions": {
+		"target": "ES2022",
+		"module": "NodeNext",
+		"moduleResolution": "NodeNext",
+		"strict": true,
+		"noUncheckedIndexedAccess": true,
+		"exactOptionalPropertyTypes": true,
+		"verbatimModuleSyntax": true,
+		"skipLibCheck": true,
+		"noEmit": true,
+		"types": [
+			"node"
+		],
+		"allowJs": true,
+		"checkJs": true
+	},
+	"include": [
+		"extensions/**/*.ts",
+		"extensions/**/*.mjs",
+		"test/**/*.ts"
+	],
+	"exclude": [
+		"node_modules"
+	]
+}

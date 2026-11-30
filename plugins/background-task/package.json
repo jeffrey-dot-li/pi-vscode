@@ -1,0 +1,51 @@
+{
+	"name": "pi-vscode-background-task",
+	"version": "0.1.1-vscode.1",
+	"description": "pi-background-task (ZKiteLM) with crash fixes: tmux-backed background tasks for Pi that no longer take Pi down",
+	"type": "module",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/dcalsky/pi-vscode.git",
+		"directory": "plugins/background-task"
+	},
+	"keywords": [
+		"pi-package",
+		"pi",
+		"pi-coding-agent",
+		"background",
+		"tmux"
+	],
+	"files": [
+		"extensions",
+		"README.md",
+		"LICENSE"
+	],
+	"publishConfig": {
+		"access": "public"
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit",
+		"test": "tsc --noEmit && node --import tsx --test test/unit/*.test.ts"
+	},
+	"pi": {
+		"extensions": [
+			"./extensions/index.ts"
+		]
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-ai": "*",
+		"@earendil-works/pi-coding-agent": "*",
+		"@earendil-works/pi-tui": "*",
+		"typebox": "*"
+	},
+	"devDependencies": {
+		"@earendil-works/pi-ai": "0.85.1",
+		"@earendil-works/pi-coding-agent": "0.85.1",
+		"@earendil-works/pi-tui": "0.85.1",
+		"@types/node": "^22.19.19",
+		"tsx": "^4.20.0",
+		"typebox": "1.3.7",
+		"typescript": "^5.9.3"
+	}
+}
